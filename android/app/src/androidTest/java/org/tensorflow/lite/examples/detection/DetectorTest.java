@@ -16,150 +16,124 @@
 
 package org.tensorflow.lite.examples.detection;
 
-import static com.google.common.truth.Truth.assertThat;
-import static java.lang.Math.abs;
-import static java.lang.Math.max;
-import static java.lang.Math.min;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
-import android.graphics.Bitmap.Config;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.Matrix;
 import android.graphics.RectF;
-import android.util.Size;
+import android.os.Build;
+import android.os.SystemClock;
+import android.util.Log;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.ArrayList;
+import java.io.InputStreamReader;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Scanner;
-import org.junit.Before;
+import java.util.Locale;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.tensorflow.lite.examples.detection.env.ImageUtils;
-import org.tensorflow.lite.examples.detection.tflite.Classifier;
+import org.tensorflow.lite.DataType;
+import org.tensorflow.lite.Interpreter;
+import org.tensorflow.lite.examples.detection.env.Utils;
 import org.tensorflow.lite.examples.detection.tflite.Classifier.Recognition;
-import org.tensorflow.lite.examples.detection.tflite.TFLiteObjectDetectionAPIModel;
+import org.tensorflow.lite.examples.detection.tflite.DetectorFactory;
+import org.tensorflow.lite.examples.detection.tflite.YoloV5Classifier;
 
-/** Golden test for Object Detection Reference app. */
+/** Checks the packaged KITTI model independently of camera hardware and permissions. */
 @RunWith(AndroidJUnit4.class)
 public class DetectorTest {
+  private static final String MODEL = "best-int8.tflite";
+  private static final String[] LABELS = {
+    "Car", "Pedestrian", "Van", "Cyclist", "Truck", "Tram", "Person_sitting"
+  };
+  private final AssetManager assets =
+      InstrumentationRegistry.getInstrumentation().getTargetContext().getAssets();
+  private YoloV5Classifier detector;
+  private Bitmap image;
 
-  private static final int MODEL_INPUT_SIZE = 300;
-  private static final boolean IS_MODEL_QUANTIZED = true;
-  private static final String MODEL_FILE = "detect.tflite";
-  private static final String LABELS_FILE = "file:///android_asset/coco.txt";
-  private static final Size IMAGE_SIZE = new Size(640, 480);
-
-  private Classifier detector;
-  private Bitmap croppedBitmap;
-  private Matrix frameToCropTransform;
-  private Matrix cropToFrameTransform;
-
-  @Before
-  public void setUp() throws IOException {
-    AssetManager assetManager =
-        InstrumentationRegistry.getInstrumentation().getContext().getAssets();
-    detector =
-        TFLiteObjectDetectionAPIModel.create(
-            assetManager,
-            MODEL_FILE,
-            LABELS_FILE,
-            MODEL_INPUT_SIZE,
-            IS_MODEL_QUANTIZED);
-    int cropSize = MODEL_INPUT_SIZE;
-    int previewWidth = IMAGE_SIZE.getWidth();
-    int previewHeight = IMAGE_SIZE.getHeight();
-    int sensorOrientation = 0;
-    croppedBitmap = Bitmap.createBitmap(cropSize, cropSize, Config.ARGB_8888);
-
-    frameToCropTransform =
-        ImageUtils.getTransformationMatrix(
-            previewWidth, previewHeight,
-            cropSize, cropSize,
-            sensorOrientation, false);
-    cropToFrameTransform = new Matrix();
-    frameToCropTransform.invert(cropToFrameTransform);
+  @After
+  public void tearDown() {
+    if (detector != null) detector.close();
+    if (image != null) image.recycle();
   }
 
   @Test
-  public void detectionResultsShouldNotChange() throws Exception {
-    Canvas canvas = new Canvas(croppedBitmap);
-    canvas.drawBitmap(loadImage("table.jpg"), frameToCropTransform, null);
-    final List<Recognition> results = detector.recognizeImage(croppedBitmap);
-    final List<Recognition> expected = loadRecognitions("table_results.txt");
-
-    for (Recognition target : expected) {
-      // Find a matching result in results
-      boolean matched = false;
-      for (Recognition item : results) {
-        RectF bbox = new RectF();
-        cropToFrameTransform.mapRect(bbox, item.getLocation());
-        if (item.getTitle().equals(target.getTitle())
-            && matchBoundingBoxes(bbox, target.getLocation())
-            && matchConfidence(item.getConfidence(), target.getConfidence())) {
-          matched = true;
-          break;
-        }
-      }
-      assertThat(matched).isTrue();
+  public void modelAndLabelsMatchKittiExport() throws IOException {
+    try (BufferedReader labels = new BufferedReader(
+        new InputStreamReader(assets.open("customclasses.txt"), "UTF-8"))) {
+      for (String expected : LABELS) assertEquals(expected, labels.readLine());
+      assertEquals(-1, labels.read());
+    }
+    try (Interpreter model = new Interpreter(Utils.loadModelFile(assets, MODEL))) {
+      assertEquals(1, model.getInputTensorCount());
+      assertEquals(1, model.getOutputTensorCount());
+      assertArrayEquals(new int[] {1, 640, 640, 3}, model.getInputTensor(0).shape());
+      assertArrayEquals(new int[] {1, 25200, 5 + LABELS.length}, model.getOutputTensor(0).shape());
+      assertEquals(DataType.UINT8, model.getInputTensor(0).dataType());
+      assertEquals(DataType.UINT8, model.getOutputTensor(0).dataType());
+      assertEquals(1f / 255, model.getInputTensor(0).quantizationParams().getScale(), 1e-8f);
+      assertEquals(0, model.getInputTensor(0).quantizationParams().getZeroPoint());
+      assertTrue(model.getOutputTensor(0).quantizationParams().getScale() > 0);
     }
   }
 
-  // Confidence tolerance: absolute 1%
-  private static boolean matchConfidence(float a, float b) {
-    return abs(a - b) < 0.01;
-  }
-
-  // Bounding Box tolerance: overlapped area > 95% of each one
-  private static boolean matchBoundingBoxes(RectF a, RectF b) {
-    float areaA = a.width() * a.height();
-    float areaB = b.width() * b.height();
-    RectF overlapped =
-        new RectF(
-            max(a.left, b.left), max(a.top, b.top), min(a.right, b.right), min(a.bottom, b.bottom));
-    float overlappedArea = overlapped.width() * overlapped.height();
-    return overlappedArea > 0.95 * areaA && overlappedArea > 0.95 * areaB;
-  }
-
-  private static Bitmap loadImage(String fileName) throws Exception {
-    AssetManager assetManager =
-        InstrumentationRegistry.getInstrumentation().getContext().getAssets();
-    InputStream inputStream = assetManager.open(fileName);
-    return BitmapFactory.decodeStream(inputStream);
-  }
-
-  // The format of result:
-  // category bbox.left bbox.top bbox.right bbox.bottom confidence
-  // ...
-  // Example:
-  // Apple 99 25 30 75 80 0.99
-  // Banana 25 90 75 200 0.98
-  // ...
-  private static List<Recognition> loadRecognitions(String fileName) throws Exception {
-    AssetManager assetManager =
-        InstrumentationRegistry.getInstrumentation().getContext().getAssets();
-    InputStream inputStream = assetManager.open(fileName);
-    Scanner scanner = new Scanner(inputStream);
-    List<Recognition> result = new ArrayList<>();
-    while (scanner.hasNext()) {
-      String category = scanner.next();
-      category = category.replace('_', ' ');
-      if (!scanner.hasNextFloat()) {
-        break;
-      }
-      float left = scanner.nextFloat();
-      float top = scanner.nextFloat();
-      float right = scanner.nextFloat();
-      float bottom = scanner.nextFloat();
-      RectF boundingBox = new RectF(left, top, right, bottom);
-      float confidence = scanner.nextFloat();
-      Recognition recognition = new Recognition(null, category, confidence, boundingBox);
-      result.add(recognition);
+  private void loadExample() throws IOException {
+    detector = DetectorFactory.getDetector(assets, MODEL);
+    assertEquals(640, detector.getInputSize());
+    // The sample is in the test APK, while the detector and labels are in the target APK.
+    try (InputStream stream =
+        InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("bus.jpg")) {
+      Bitmap original = BitmapFactory.decodeStream(stream);
+      assertNotNull(original);
+      image = Bitmap.createScaledBitmap(original, 640, 640, true);
+      if (original != image) original.recycle();
     }
-    return result;
+  }
+
+  @Test
+  public void factoryRunsTwiceOnTheSameImage() throws IOException {
+    loadExample();
+    List<Recognition> first = detector.recognizeImage(image);
+    List<Recognition> second = detector.recognizeImage(image);
+    assertEquals(first.size(), second.size());
+    for (int i = 0; i < first.size(); i++) {
+      Recognition result = first.get(i);
+      assertEquals(LABELS[result.getDetectedClass()], result.getTitle());
+      assertTrue(result.getConfidence() > detector.getObjThresh() && result.getConfidence() <= 1.01f);
+      RectF box = result.getLocation();
+      assertTrue(box.left >= 0 && box.top >= 0 && box.right <= 640 && box.bottom <= 640);
+      assertTrue(box.width() > 0 && box.height() > 0);
+      assertEquals(result.getTitle(), second.get(i).getTitle());
+      assertEquals(result.getConfidence(), second.get(i).getConfidence(), 1e-5f);
+      assertEquals(box, second.get(i).getLocation());
+    }
+  }
+
+  @Test
+  public void benchmarkCpu() throws IOException {
+    assumeTrue("true".equals(InstrumentationRegistry.getArguments().getString("benchmark")));
+    loadExample();
+    detector.setNumThreads(1);
+    for (int i = 0; i < 5; i++) detector.recognizeImage(image);
+    long[] samples = new long[30];
+    for (int i = 0; i < samples.length; i++) {
+      long start = SystemClock.elapsedRealtimeNanos();
+      detector.recognizeImage(image);
+      samples[i] = SystemClock.elapsedRealtimeNanos() - start;
+    }
+    Arrays.sort(samples);
+    Log.i("YoloBenchmark", String.format(Locale.US,
+        "%s %s API=%d model=%s CPU threads=1 warmup=5 n=30 median_ms=%.2f p95_ms=%.2f",
+        Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT, MODEL,
+        (samples[14] + samples[15]) / 2e6, samples[28] / 1e6));
   }
 }

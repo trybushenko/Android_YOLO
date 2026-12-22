@@ -103,6 +103,7 @@ public class DetectorActivity extends CameraActivity implements OnImageAvailable
                             getApplicationContext(), "Classifier could not be initialized", Toast.LENGTH_SHORT);
             toast.show();
             finish();
+            return;
         }
 
         int cropSize = detector.getInputSize();
@@ -186,6 +187,7 @@ public class DetectorActivity extends CameraActivity implements OnImageAvailable
                                 getApplicationContext(), "Classifier could not be initialized", Toast.LENGTH_SHORT);
                 toast.show();
                 finish();
+                return;
             }
 
 

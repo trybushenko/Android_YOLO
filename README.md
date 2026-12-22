@@ -89,11 +89,43 @@ The application exposes runtime choices for:
 
 This makes the repository useful not only as a training exercise, but also as an example of adapting a vision model for constrained client-side inference.
 
-## Android implementation notes
+## Verify the Android detector
 
-The Android detector code builds on the TensorFlow Lite object-detection example structure and adapts it for the exported YOLOv5 model and custom KITTI classes.
+From the repository root, run the offline checks with Python 3. They verify the model and test image checksums and compare the seven Android labels against the numbered classes in [kitti.yaml](yolov5/kitti.yaml).
 
-The detector factory configures the bundled `best-int8.tflite` model with a 640 × 640 input and the project-specific label file.
+```sh
+python3 android/verify_assets.py -v
+```
+
+For the legacy Android build, use JDK 8 with the checked-in Gradle 5.4.1 wrapper. Set `ANDROID_HOME` to an Android SDK containing platform 28, Build Tools 28.0.3 and platform-tools. Install SDK packages with a current SDK Manager before switching to JDK 8. The first build needs network access to resolve dependencies.
+
+```sh
+cd android
+sh gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+adb devices
+sh gradlew --no-daemon :app:connectedDebugAndroidTest
+```
+
+The connected tests need an Android device or emulator (API 28 is a useful baseline). They run on CPU without opening a camera. They check the label order, RGB quantization, class-wise suppression and repeated inference through `DetectorFactory`. The YOLOv5 [bus example](yolov5/data/images/bus.jpg) is a smoke-test input in the test APK. Detection counts on it do not measure KITTI accuracy.
+
+The INT8 export exposes **UINT8** tensors to Java. Input is RGB `[1, 640, 640, 3]` with scale 1/255 and zero point 0. Output is `[1, 25200, 12]` with four box coordinates, objectness and seven class scores per candidate.
+
+### Measure CPU latency on a device
+
+From `android/`, run the optional timing test with a single device attached. Keep the screen on and let the device cool between runs.
+
+```sh
+sh gradlew --no-daemon :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=org.tensorflow.lite.examples.detection.DetectorTest#benchmarkCpu \
+  -Pandroid.testInstrumentationRunnerArguments.benchmark=true
+adb logcat -d -s YoloBenchmark:I | tail -n 1
+```
+
+Use the timestamp to check that the log line belongs to this run. Record the device, Android API level, commit and reported median and p95 in milliseconds. The test warms up five times and measures 30 calls to `recognizeImage` on one CPU thread in the debug APK. This includes RGB conversion, inference and postprocessing. Image loading, resizing, camera capture and display are outside the timed interval.
+
+## Project scope and attribution
+
+The project connects KITTI preparation, YOLOv5n fine-tuning, INT8 export and the Android adapter for the seven KITTI classes. The training and export tools under [yolov5/](yolov5/) come from [Ultralytics YOLOv5](https://github.com/ultralytics/yolov5). See the [vendored license](yolov5/LICENSE). The camera, tracking and inference code builds on the TensorFlow Lite object detection example. The TensorFlow source files retain their Apache 2.0 notices.
 
 Relevant code:
 
@@ -118,14 +150,11 @@ Relevant code:
 
 ## Current limitations
 
-This is a portfolio project from 2023, not a maintained production mobile application.
+This 2023 portfolio project uses a legacy Android stack.
 
-- The Android stack uses older Android/TensorFlow Lite dependencies.
 - The repository does not currently include a reproducible CI pipeline for training or Android builds.
 - There is no committed benchmark comparing latency, memory, and detection quality before vs. after quantization.
 - The media artifact shows the training workflow; a polished on-device demo recording is not currently included.
-
-Those limitations are kept explicit because the useful signal here is the completed **train → export → mobile integration** path rather than production-readiness claims.
 
 ## Stack
 
