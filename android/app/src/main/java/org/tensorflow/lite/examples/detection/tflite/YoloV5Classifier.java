@@ -110,8 +110,9 @@ public class YoloV5Classifier implements Classifier {
             }
             d.tfliteModel = Utils.loadModelFile(assetManager, modelFilename);
             d.tfLite = new Interpreter(d.tfliteModel, options);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+        } catch (IOException | RuntimeException e) {
+            d.close();
+            throw new IOException("Cannot initialize detector for " + modelFilename, e);
         }
 
         d.isModelQuantized = isQuantized;
@@ -141,7 +142,12 @@ public class YoloV5Classifier implements Classifier {
         }
 
         int[] shape = d.tfLite.getOutputTensor(0).shape();
-        int numClass = shape[shape.length - 1] - 5;
+        if (shape.length != 3 || shape[0] != 1 || shape[1] != d.output_box
+                || shape[2] != 5 + d.labels.size()) {
+            d.close();
+            throw new IOException("YOLO output does not match the input size and label count");
+        }
+        int numClass = shape[2] - 5;
         d.numClass = numClass;
         d.outData = ByteBuffer.allocateDirect(d.output_box * (numClass + 5) * numBytesPerChannel);
         d.outData.order(ByteOrder.nativeOrder());
@@ -162,8 +168,10 @@ public class YoloV5Classifier implements Classifier {
 
     @Override
     public void close() {
-        tfLite.close();
-        tfLite = null;
+        if (tfLite != null) {
+            tfLite.close();
+            tfLite = null;
+        }
         if (gpuDelegate != null) {
             gpuDelegate.close();
             gpuDelegate = null;
@@ -355,18 +363,19 @@ public class YoloV5Classifier implements Classifier {
 //        ByteBuffer byteBuffer = ByteBuffer.allocateDirect(4 * BATCH_SIZE * INPUT_SIZE * INPUT_SIZE * PIXEL_SIZE);
 //        byteBuffer.order(ByteOrder.nativeOrder());
 //        int[] intValues = new int[INPUT_SIZE * INPUT_SIZE];
-        bitmap.getPixels(intValues, 0, bitmap.getWidth(), 0, 0, bitmap.getWidth(), bitmap.getHeight());
-        int pixel = 0;
+        if (bitmap.getWidth() != INPUT_SIZE || bitmap.getHeight() != INPUT_SIZE) {
+            throw new IllegalArgumentException("Expected " + INPUT_SIZE + " x " + INPUT_SIZE + " bitmap");
+        }
+        bitmap.getPixels(intValues, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE);
 
         imgData.rewind();
         for (int i = 0; i < INPUT_SIZE; ++i) {
             for (int j = 0; j < INPUT_SIZE; ++j) {
                 int pixelValue = intValues[i * INPUT_SIZE + j];
                 if (isModelQuantized) {
-                    // Quantized model
-                    imgData.put((byte) ((((pixelValue >> 16) & 0xFF) - IMAGE_MEAN) / IMAGE_STD / inp_scale + inp_zero_point));
-                    imgData.put((byte) ((((pixelValue >> 8) & 0xFF) - IMAGE_MEAN) / IMAGE_STD / inp_scale + inp_zero_point));
-                    imgData.put((byte) (((pixelValue & 0xFF) - IMAGE_MEAN) / IMAGE_STD / inp_scale + inp_zero_point));
+                    imgData.put(quantizeChannel((pixelValue >> 16) & 0xFF));
+                    imgData.put(quantizeChannel((pixelValue >> 8) & 0xFF));
+                    imgData.put(quantizeChannel(pixelValue & 0xFF));
                 } else { // Float model
                     imgData.putFloat((((pixelValue >> 16) & 0xFF) - IMAGE_MEAN) / IMAGE_STD);
                     imgData.putFloat((((pixelValue >> 8) & 0xFF) - IMAGE_MEAN) / IMAGE_STD);
@@ -374,11 +383,18 @@ public class YoloV5Classifier implements Classifier {
                 }
             }
         }
+        imgData.rewind();
         return imgData;
     }
 
+    private byte quantizeChannel(int channel) {
+        // Truncation maps 255 to 254 with the bundled model's float32 scale.
+        int value = Math.round((channel - IMAGE_MEAN) / IMAGE_STD / inp_scale) + inp_zero_point;
+        return (byte) Math.max(0, Math.min(255, value));
+    }
+
     public ArrayList<Recognition> recognizeImage(Bitmap bitmap) {
-        ByteBuffer byteBuffer_ = convertBitmapToByteBuffer(bitmap);
+        convertBitmapToByteBuffer(bitmap);
 
         Map<Integer, Object> outputMap = new HashMap<>();
 

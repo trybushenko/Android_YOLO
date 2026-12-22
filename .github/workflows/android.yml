@@ -1,0 +1,90 @@
+name: Android detector
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android.yml'
+      - 'android/**'
+      - 'yolov5/data/images/**'
+      - 'yolov5/kitti.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Check packaged assets
+        run: python3 android/verify_assets.py -v
+
+      - name: Install Android 28 and checksum-verified Gradle
+        working-directory: ${{ runner.temp }}
+        run: |
+          # AGP 3.5 cannot parse newer platform revisions or use modern NDK toolchains.
+          sdk="$RUNNER_TEMP/sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          cp -RL "$ANDROID_HOME/cmdline-tools/latest" "$sdk/cmdline-tools/"
+          cp -R "$ANDROID_HOME/licenses" "$ANDROID_HOME/platform-tools" "$sdk/"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-28' 'build-tools;28.0.3'
+          curl --fail --location --retry 3 -o gradle.zip https://services.gradle.org/distributions/gradle-5.4.1-bin.zip
+          echo '7bdbad1e4f54f13c8a78abc00c26d44dd8709d4aedb704d913fb1bb78ac025dc  gradle.zip' | sha256sum --check
+          unzip -q gradle.zip
+          echo "$RUNNER_TEMP/gradle-5.4.1/bin" >> "$GITHUB_PATH"
+
+      - name: Build debug and instrumentation APKs
+        working-directory: android
+        run: |
+          unset ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK
+          JAVA_HOME="$JAVA_HOME_8_X64" gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: Run detector tests on the API 28 emulator
+        working-directory: android
+        run: |
+          unset ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          image='system-images;android-28;google_apis;x86_64'
+          sdkmanager emulator "$image"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --name detector --package "$image" --device pixel_2 --force
+          test -f "$ANDROID_AVD_HOME/detector.ini"
+          "$ANDROID_HOME/emulator/emulator" -avd detector -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+            kill -0 "$emulator_pid"
+            if (( SECONDS > 360 )); then exit 1; fi
+            sleep 3
+          done
+          adb shell input keyevent 82
+          JAVA_HOME="$JAVA_HOME_8_X64" gradle --no-daemon :app:connectedDebugAndroidTest
+
+      - name: Verify the instrumentation results
+        working-directory: android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          passed = set()
+          for report in Path('app/build/outputs/androidTest-results').rglob('TEST-*.xml'):
+              for test in ET.parse(report).iter('testcase'):
+                  if test.find('skipped') is None:
+                      passed.add(test.attrib['name'])
+          print('Completed detector tests:', sorted(passed))
+          if 'factoryRunsTwiceOnTheSameImage' not in passed:
+              raise SystemExit('Detector inference test did not run')
+          PY
