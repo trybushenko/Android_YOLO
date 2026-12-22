@@ -49,6 +49,30 @@ public class ClassifierTest {
     }
   }
 
+  @Test(expected = IllegalArgumentException.class)
+  public void rejectsWrongBitmapHeight() {
+    Bitmap frame = Bitmap.createBitmap(640, 639, Bitmap.Config.ARGB_8888);
+    try {
+      detector.convertBitmapToByteBuffer(frame);
+    } finally {
+      frame.recycle();
+    }
+  }
+
+  @Test(expected = IOException.class)
+  public void reportsMissingModelAsInitializationFailure() throws IOException {
+    YoloV5Classifier.create(
+        InstrumentationRegistry.getInstrumentation().getTargetContext().getAssets(),
+        "missing.tflite", "file:///android_asset/customclasses.txt", true, 640);
+  }
+
+  @Test(expected = IOException.class)
+  public void rejectsUnknownModelBeforeLookingUpLabels() throws IOException {
+    DetectorFactory.getDetector(
+        InstrumentationRegistry.getInstrumentation().getTargetContext().getAssets(),
+        "unrecognized.tflite");
+  }
+
   @Test
   public void suppressionKeepsTheBestBoxForEachClass() {
     RectF box = new RectF(10, 10, 30, 30);

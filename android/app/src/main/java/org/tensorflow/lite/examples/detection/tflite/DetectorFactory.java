@@ -46,6 +46,9 @@ public class DetectorFactory {
                     10,13, 16,30, 33,23, 30,61, 62,45, 59,119, 116,90, 156,198, 373,326
             };
         }
+        else {
+            throw new IOException("Unsupported detector model: " + modelFilename);
+        }
         return YoloV5Classifier.create(assetManager, modelFilename, labelFilename, isQuantized,
                 inputSize);
     }

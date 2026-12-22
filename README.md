@@ -91,6 +91,8 @@ This makes the repository useful not only as a training exercise, but also as an
 
 ## Verify the Android detector
 
+The [Android detector workflow](.github/workflows/android.yml) checks the assets, builds both APKs and runs the CPU tests on an API 28 x86_64 emulator for pull requests that touch the Android project or its fixtures.
+
 From the repository root, run the offline checks with Python 3. They verify the model and test image checksums and compare the seven Android labels against the numbered classes in [kitti.yaml](yolov5/kitti.yaml).
 
 ```sh
@@ -152,7 +154,7 @@ Relevant code:
 
 This 2023 portfolio project uses a legacy Android stack.
 
-- The repository does not currently include a reproducible CI pipeline for training or Android builds.
+- CI does not run training or test the camera, GPU or NNAPI on physical devices.
 - There is no committed benchmark comparing latency, memory, and detection quality before vs. after quantization.
 - The media artifact shows the training workflow; a polished on-device demo recording is not currently included.
 

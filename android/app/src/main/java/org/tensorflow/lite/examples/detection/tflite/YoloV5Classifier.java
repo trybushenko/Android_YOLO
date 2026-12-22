@@ -110,8 +110,9 @@ public class YoloV5Classifier implements Classifier {
             }
             d.tfliteModel = Utils.loadModelFile(assetManager, modelFilename);
             d.tfLite = new Interpreter(d.tfliteModel, options);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+        } catch (IOException | RuntimeException e) {
+            d.close();
+            throw new IOException("Cannot initialize detector for " + modelFilename, e);
         }
 
         d.isModelQuantized = isQuantized;
@@ -167,8 +168,10 @@ public class YoloV5Classifier implements Classifier {
 
     @Override
     public void close() {
-        tfLite.close();
-        tfLite = null;
+        if (tfLite != null) {
+            tfLite.close();
+            tfLite = null;
+        }
         if (gpuDelegate != null) {
             gpuDelegate.close();
             gpuDelegate = null;
