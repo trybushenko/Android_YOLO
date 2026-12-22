@@ -1,0 +1,50 @@
+name: Android detector
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android.yml'
+      - 'android/**'
+      - 'yolov5/data/images/**'
+      - 'yolov5/kitti.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Check packaged assets
+        run: python3 android/verify_assets.py -v
+
+      - name: Install Android 28 and checksum-verified Gradle
+        working-directory: ${{ runner.temp }}
+        run: |
+          sdkmanager 'platforms;android-28' 'build-tools;28.0.3'
+          curl --fail --location --retry 3 -o gradle.zip https://services.gradle.org/distributions/gradle-5.4.1-bin.zip
+          echo '7bdbad1e4f54f13c8a78abc00c26d44dd8709d4aedb704d913fb1bb78ac025dc  gradle.zip' | sha256sum --check
+          unzip -q gradle.zip
+          echo "$RUNNER_TEMP/gradle-5.4.1/bin" >> "$GITHUB_PATH"
+
+      - name: Build debug and instrumentation APKs
+        working-directory: android
+        run: JAVA_HOME="$JAVA_HOME_8_X64" gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: Run detector tests on the API 28 emulator
+        working-directory: android
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          image='system-images;android-28;google_apis;x86_64'
+          sdkmanager emulator "$image"
+          echo no | avdmanager create avd --name detector --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd detector -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect &
+          trap 'adb emu kill || true' EXIT
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+          adb shell input keyevent 82
+          JAVA_HOME="$JAVA_HOME_8_X64" gradle --no-daemon :app:connectedDebugAndroidTest
