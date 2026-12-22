@@ -104,6 +104,7 @@ public class DetectorTest {
     loadExample();
     List<Recognition> first = detector.recognizeImage(image);
     List<Recognition> second = detector.recognizeImage(image);
+    assertTrue("No detections from the bundled model on bus.jpg", !first.isEmpty());
     assertEquals(first.size(), second.size());
     for (int i = 0; i < first.size(); i++) {
       Recognition result = first.get(i);

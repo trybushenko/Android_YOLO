@@ -55,9 +55,36 @@ jobs:
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           image='system-images;android-28;google_apis;x86_64'
           sdkmanager emulator "$image"
-          echo no | avdmanager create avd --name detector --package "$image"
-          "$ANDROID_HOME/emulator/emulator" -avd detector -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect &
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --name detector --package "$image" --device pixel_2 --force
+          test -f "$ANDROID_AVD_HOME/detector.ini"
+          "$ANDROID_HOME/emulator/emulator" -avd detector -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader &
+          emulator_pid=$!
           trap 'adb emu kill || true' EXIT
-          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+          until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+            kill -0 "$emulator_pid"
+            if (( SECONDS > 360 )); then exit 1; fi
+            sleep 3
+          done
           adb shell input keyevent 82
           JAVA_HOME="$JAVA_HOME_8_X64" gradle --no-daemon :app:connectedDebugAndroidTest
+
+      - name: Verify the instrumentation results
+        working-directory: android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          passed = set()
+          for report in Path('app/build/outputs/androidTest-results').rglob('TEST-*.xml'):
+              for test in ET.parse(report).iter('testcase'):
+                  if test.find('skipped') is None:
+                      passed.add(test.attrib['name'])
+          print('Completed detector tests:', sorted(passed))
+          if 'factoryRunsTwiceOnTheSameImage' not in passed:
+              raise SystemExit('Detector inference test did not run')
+          PY
